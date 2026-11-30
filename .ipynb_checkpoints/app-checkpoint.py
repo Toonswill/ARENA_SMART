@@ -53,8 +53,15 @@ def run_estate_simulation(
     anchor_kwh_day,
     lease_years,
     pv_usd_kwp,
+    inv_usd,
     batt_usd_kwh,
     router_usd_hh,
+    cable_usd_m,
+    maint_pct,
+    insur_pct,
+    scada_kes_hh_mo,
+    repl_yr,
+    repl_pct,
 ):
     raw = gpd.read_file(geojson_path)
     buildings = raw[raw.geometry.type.isin(["Polygon", "MultiPolygon"])].copy()
@@ -158,10 +165,11 @@ def run_estate_simulation(
     # Financials (Lease-to-Own SPV)
     usd_to_kes = 129.0
     pv_cost = pv_kwp * n_houses * pv_usd_kwp
+    inv_cost = pv_kwp * n_houses * inv_usd
     batt_cost = batt_kwh * n_houses * batt_usd_kwh
     router_cost = n_houses * router_usd_hh
-    cable_cost = ring_m * 10.0
-    capex_usd = pv_cost + batt_cost + router_cost + cable_cost
+    cable_cost = ring_m * cable_usd_m
+    capex_usd = pv_cost + inv_cost + batt_cost + router_cost + cable_cost
     capex_kes = capex_usd * usd_to_kes
 
     grid_backup_daily = float(np.sum(grid_backup_hist) * dt_h)
@@ -173,12 +181,37 @@ def run_estate_simulation(
     annual_anchor_kwh = anchor_kwh_day * 365.0 * 0.92
     retail_tariff = kplc_tariff_kes * (1 - retail_discount_pct / 100.0)
 
+    # Homeowner Economics (per household, Year 1 & 15-Year)
+    hh_monthly_kwh = (annual_res_kwh / n_houses) / 12.0
+    hh_kplc_mo_kes = hh_monthly_kwh * kplc_tariff_kes
+    hh_spv_lease_mo_kes = (hh_monthly_kwh * retail_tariff) + fixed_cap_kes_mo
+    hh_net_savings_mo_kes = hh_kplc_mo_kes - hh_spv_lease_mo_kes
+    hh_net_savings_pct = (hh_net_savings_mo_kes / hh_kplc_mo_kes * 100.0) if hh_kplc_mo_kes > 0 else 0.0
+    hh_post_transfer_mo_kes = 1800.0
+
+    hh_15yr_savings_kes = 0.0
+    for yr in range(1, 16):
+        esc = (1.04) ** (yr - 1)
+        kplc_yr_bill = hh_kplc_mo_kes * 12.0 * esc
+        spv_yr_bill = (hh_spv_lease_mo_kes * 12.0 * esc) if yr <= lease_years else (hh_post_transfer_mo_kes * 12.0 * esc)
+        hh_15yr_savings_kes += (kplc_yr_bill - spv_yr_bill)
+
+    # Itemized Year-1 OPEX (KES)
+    yr1_maint_kes = capex_kes * (maint_pct / 100.0)
+    yr1_insur_kes = capex_kes * (insur_pct / 100.0)
+    yr1_scada_kes = n_houses * scada_kes_hh_mo * 12.0
+    yr1_opex_kes = yr1_maint_kes + yr1_insur_kes + yr1_scada_kes
+    repl_base_kes = (batt_cost + router_cost) * usd_to_kes * (repl_pct / 100.0)
+
     cashflows = [-capex_kes]
     cum_cf = -capex_kes
     payback_yr = None
     for yr in range(1, 16):
         esc = (1.04) ** (yr - 1)
-        om = capex_kes * 0.015
+        om = yr1_opex_kes * esc
+        if yr == repl_yr and repl_pct > 0:
+            om += repl_base_kes * esc
+
         if yr <= lease_years:
             rev = (annual_res_kwh * retail_tariff * esc) + (n_houses * fixed_cap_kes_mo * 12 * esc) + (annual_anchor_kwh * 25.0 * esc)
         else:
@@ -204,7 +237,27 @@ def run_estate_simulation(
         "p2p_shared_kwh": round(p2p_shared_kwh, 1),
         "capex_usd": round(capex_usd),
         "capex_per_hh_usd": round(capex_usd / n_houses),
-        "cost_breakdown": {"PV + Inverter": pv_cost, "LiFePO4 BESS": batt_cost, "Energy Routers": router_cost, "DC Ring Cable": cable_cost},
+        "yr1_opex_usd": round(yr1_opex_kes / usd_to_kes),
+        "hh_monthly_kwh": round(hh_monthly_kwh, 1),
+        "hh_kplc_mo_kes": round(hh_kplc_mo_kes),
+        "hh_spv_lease_mo_kes": round(hh_spv_lease_mo_kes),
+        "hh_net_savings_mo_kes": round(hh_net_savings_mo_kes),
+        "hh_net_savings_pct": round(hh_net_savings_pct, 1),
+        "hh_post_transfer_mo_kes": round(hh_post_transfer_mo_kes),
+        "hh_15yr_savings_kes": round(hh_15yr_savings_kes),
+        "opex_breakdown_usd": {
+            "Preventive Maint.": yr1_maint_kes / usd_to_kes,
+            "Asset Insurance": yr1_insur_kes / usd_to_kes,
+            "SCADA & Billing": yr1_scada_kes / usd_to_kes,
+            f"Yr {repl_yr} Reserve": repl_base_kes / usd_to_kes,
+        },
+        "cost_breakdown": {
+            "Solar PV": pv_cost,
+            "Inverters": inv_cost,
+            "LiFePO4 BESS": batt_cost,
+            "Energy Routers": router_cost,
+            "DC Ring Cable": cable_cost,
+        },
         "payback_yr": payback_yr if payback_yr else 15.0,
         "irr_pct": round(irr_pct, 1),
         "cashflows_m_kes": [c / 1e6 for c in cashflows],
@@ -256,21 +309,39 @@ dc_bus_v = st.sidebar.selectbox("Shared DC Bus Voltage (V)", [380.0, 48.0], inde
 cable_mm2 = st.sidebar.selectbox("DC Ring Copper Size (mm²)", [2.5, 4.0, 6.0, 10.0, 50.0, 95.0], index=0)
 
 st.sidebar.header("3. Lease-to-Own SPV Terms")
-kplc_tariff = st.sidebar.slider("KPLC Tariff (KES/kWh)", 25.0, 40.0, 32.0, 1.0)
+kplc_tariff = st.sidebar.slider("KPLC Tariff (KES/kWh)", 20.0, 40.0, 32.0, 1.0)
 discount_pct = st.sidebar.slider("Resident Tariff Discount (%)", 5, 30, 15, 1)
 fixed_fee = st.sidebar.number_input("Monthly Capacity Fee (KES)", 0, 5000, 2500, 250)
 anchor_kwh = st.sidebar.slider("Shared Estate Borehole/Light Load (kWh/day)", 0, 80, 35, 5)
 lease_yrs = st.sidebar.slider("Lease-to-Own Transfer Term (Years)", 6, 15, 10, 1)
 
 st.sidebar.header("4. Unit CapEx ($ USD)")
-pv_usd = st.sidebar.number_input("PV + Inverter ($/kWp)", 500, 1200, 750, 25)
-batt_usd = st.sidebar.number_input("LiFePO4 BESS ($/kWh)", 150, 400, 220, 10)
-router_usd = st.sidebar.number_input("Energy Router ($/house)", 250, 800, 450, 25)
+pv_usd = st.sidebar.number_input("PV ($/kWp)", 100, 1200, 750, 25)
+inv_usd = st.sidebar.number_input("Inverter ($/kWp)", 100, 500, 200, 10)
+batt_usd = st.sidebar.number_input("LiFePO4 BESS ($/kWh)", 100, 800, 200, 10)
+router_usd = st.sidebar.number_input("Energy Router ($/house)", 100, 900, 300, 25)
+
+default_cable_prices = {2.5: 4.0, 4.0: 5.5, 6.0: 7.0, 10.0: 10.0, 50.0: 24.0, 95.0: 38.0}
+cable_usd = st.sidebar.number_input(
+    f"DC Cable Installed ({cable_mm2} mm², $/m)",
+    min_value=1.0,
+    max_value=100.0,
+    value=default_cable_prices.get(cable_mm2, 10.0),
+    step=0.5,
+)
+
+st.sidebar.header("5. OPEX")
+maint_pct = st.sidebar.slider("Preventive Maint. & Tech (% CapEx/yr)", 0.25, 3.0, 1.0, 0.25)
+insur_pct = st.sidebar.slider("Asset Insurance (% CapEx/yr)", 0.0, 2.0, 0.5, 0.1)
+scada_kes_mo = st.sidebar.number_input("Cloud SCADA & M-Pesa Billing (KES/hh/mo)", 0, 2000, 350, 50)
+repl_yr = st.sidebar.slider("BESS/Router Refurbishment Year", 5, 12, 8, 1)
+repl_pct = st.sidebar.slider("BESS/Router Replacement Reserve (%)", 0, 80, 35, 5)
 
 res = run_estate_simulation(
     active_path, active_name, pv_kwp, batt_kwh, dc_bus_v, cable_mm2,
     kplc_tariff, discount_pct, fixed_fee, anchor_kwh, lease_yrs,
-    pv_usd, batt_usd, router_usd
+    pv_usd, inv_usd, batt_usd, router_usd, cable_usd,
+    maint_pct, insur_pct, scada_kes_mo, repl_yr, repl_pct
 )
 
 # ================= MAIN DASHBOARD =================
@@ -365,18 +436,19 @@ with tab2:
 with tab3:
     col_a, col_b = st.columns(2)
     with col_a:
-        fig3a, ax3a = plt.subplots(figsize=(6, 4.5))
+        fig3a, ax3a = plt.subplots(figsize=(6.5, 4.5))
         cb = res["cost_breakdown"]
-        bars = ax3a.bar(list(cb.keys()), [v / 1e3 for v in cb.values()], color=["#2a9d8f", "#e9c46a", "#e76f51", "#264653"])
+        bars = ax3a.bar(list(cb.keys()), [v / 1e3 for v in cb.values()], color=["#2a9d8f", "#457b9d", "#e9c46a", "#e76f51", "#264653"])
         ax3a.set_ylabel("CapEx ($ Thousands USD)")
         ax3a.set_title("SPV Hardware & Cabling CapEx Breakdown")
+        ax3a.tick_params(axis="x", labelsize=8)
         for b in bars:
-            ax3a.text(b.get_x() + b.get_width() / 2, b.get_height() + 1, f"${b.get_height():.1f}k", ha="center", fontsize=8.5, fontweight="bold")
+            ax3a.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.8, f"${b.get_height():.1f}k", ha="center", fontsize=8, fontweight="bold")
         st.pyplot(fig3a)
         plt.close(fig3a)
 
     with col_b:
-        fig3b, ax3b = plt.subplots(figsize=(6, 4.5))
+        fig3b, ax3b = plt.subplots(figsize=(6.5, 4.5))
         yrs = np.arange(16)
         cum = np.cumsum(res["cashflows_m_kes"])
         ax3b.axhline(0, color="black", ls="--", lw=1)
@@ -391,19 +463,65 @@ with tab3:
         plt.close(fig3b)
 
     st.divider()
-    st.subheader("📄 Bill of Materials & SPV Financial Summary")
+    st.subheader("🏠 Homeowner Economics & Monthly Savings vs. KPLC")
 
+    h1, h2, h3, h4 = st.columns(4)
+    h1.metric(
+        "KPLC Baseline Bill (Yr 1)",
+        f"KES {res['hh_kplc_mo_kes']:,}/mo",
+        f"{res['hh_monthly_kwh']} kWh/mo displaced",
+    )
+    h2.metric(
+        f"SPV Lease Bill (Yrs 1–{lease_yrs})",
+        f"KES {res['hh_spv_lease_mo_kes']:,}/mo",
+        f"{res['hh_net_savings_mo_kes']:+,} KES/mo ({res['hh_net_savings_pct']:+.1f}%)",
+    )
+    h3.metric(
+        f"Post-Transfer Bill (Yr {lease_yrs + 1}+)",
+        f"KES {res['hh_post_transfer_mo_kes']:,}/mo",
+        f"Save KES {res['hh_kplc_mo_kes'] - res['hh_post_transfer_mo_kes']:,}/mo (Yr-1 base)",
+    )
+    h4.metric(
+        "15-Yr Household Net Savings",
+        f"KES {res['hh_15yr_savings_kes']:,}",
+        f"~${round(res['hh_15yr_savings_kes'] / 129.0):,} USD / home",
+    )
+
+    if res["hh_net_savings_mo_kes"] < 0:
+        st.warning(
+            f"⚠️ During Years 1–{lease_yrs}, the KES {fixed_fee:,}/mo flat fee exceeds the {discount_pct}% tariff discount "
+            f"by **KES {abs(res['hh_net_savings_mo_kes']):,}/mo**. Increase the **Resident Tariff Discount (%)** or lower the "
+            f"**Monthly Capacity Fee (KES)** in Section 3 to make homeowners cash-flow positive from Day 1."
+        )
+    else:
+        st.success(
+            f"✅ Homeowners save **KES {res['hh_net_savings_mo_kes']:,}/mo ({res['hh_net_savings_pct']}%)** from Day 1 during the lease, "
+            f"and save **KES {res['hh_15yr_savings_kes']:,}** per household over 15 years."
+        )
+
+    st.divider()
+    st.subheader("📄 Bill of Materials, OPEX & SPV Financial Summary")
+
+    opex_bd = res["opex_breakdown_usd"]
     bom_rows = [
         {
-            "Category": "Bill of Materials",
-            "Item / Metric": f"Rooftop Solar PV + Hybrid Inverter ({pv_kwp} kWp/hh)",
+            "Category": "CapEx (BoM)",
+            "Item / Metric": f"Rooftop Solar PV Modules ({pv_kwp} kWp/hh)",
             "Quantity": f"{round(pv_kwp * res['n_houses'], 1)} kWp",
             "Unit Cost": f"${pv_usd:,.2f} / kWp",
-            "Total (USD)": f"${res['cost_breakdown']['PV + Inverter']:,.2f}",
-            "Total (KES)": f"KES {res['cost_breakdown']['PV + Inverter'] * 129.0:,.0f}",
+            "Total (USD)": f"${res['cost_breakdown']['Solar PV']:,.2f}",
+            "Total (KES)": f"KES {res['cost_breakdown']['Solar PV'] * 129.0:,.0f}",
         },
         {
-            "Category": "Bill of Materials",
+            "Category": "CapEx (BoM)",
+            "Item / Metric": f"Hybrid Solar Inverters ({pv_kwp} kWp/hh)",
+            "Quantity": f"{round(pv_kwp * res['n_houses'], 1)} kWp",
+            "Unit Cost": f"${inv_usd:,.2f} / kWp",
+            "Total (USD)": f"${res['cost_breakdown']['Inverters']:,.2f}",
+            "Total (KES)": f"KES {res['cost_breakdown']['Inverters'] * 129.0:,.0f}",
+        },
+        {
+            "Category": "CapEx (BoM)",
             "Item / Metric": f"LiFePO4 Battery Storage ({batt_kwh} kWh/hh)",
             "Quantity": f"{round(batt_kwh * res['n_houses'], 1)} kWh",
             "Unit Cost": f"${batt_usd:,.2f} / kWh",
@@ -411,7 +529,7 @@ with tab3:
             "Total (KES)": f"KES {res['cost_breakdown']['LiFePO4 BESS'] * 129.0:,.0f}",
         },
         {
-            "Category": "Bill of Materials",
+            "Category": "CapEx (BoM)",
             "Item / Metric": f"Bidirectional DC Energy Router ({int(dc_bus_v)}V Bus)",
             "Quantity": f"{res['n_houses']} units",
             "Unit Cost": f"${router_usd:,.2f} / unit",
@@ -419,15 +537,15 @@ with tab3:
             "Total (KES)": f"KES {res['cost_breakdown']['Energy Routers'] * 129.0:,.0f}",
         },
         {
-            "Category": "Bill of Materials",
+            "Category": "CapEx (BoM)",
             "Item / Metric": f"Underground DC Ring Copper Cable ({cable_mm2} mm²)",
             "Quantity": f"{res['ring_m']} m",
-            "Unit Cost": "$10.00 / m",
+            "Unit Cost": f"${cable_usd:,.2f} / m",
             "Total (USD)": f"${res['cost_breakdown']['DC Ring Cable']:,.2f}",
             "Total (KES)": f"KES {res['cost_breakdown']['DC Ring Cable'] * 129.0:,.0f}",
         },
         {
-            "Category": "Financial Summary",
+            "Category": "CapEx Total",
             "Item / Metric": "Total SPV CapEx",
             "Quantity": f"{res['n_houses']} Homes",
             "Unit Cost": f"${res['capex_per_hh_usd']:,.2f} / home",
@@ -435,18 +553,58 @@ with tab3:
             "Total (KES)": f"KES {res['capex_usd'] * 129.0:,.0f}",
         },
         {
+            "Category": "OPEX (Annual Yr-1)",
+            "Item / Metric": f"Preventive Maintenance & Field Tech ({maint_pct:.2f}% CapEx)",
+            "Quantity": "Annual (4% esc.)",
+            "Unit Cost": f"{maint_pct:.2f}% / yr",
+            "Total (USD)": f"${opex_bd['Preventive Maint.']:,.2f} / yr",
+            "Total (KES)": f"KES {opex_bd['Preventive Maint.'] * 129.0:,.0f} / yr",
+        },
+        {
+            "Category": "OPEX (Annual Yr-1)",
+            "Item / Metric": f"Asset Insurance ({insur_pct:.2f}% CapEx)",
+            "Quantity": "Annual (4% esc.)",
+            "Unit Cost": f"{insur_pct:.2f}% / yr",
+            "Total (USD)": f"${opex_bd['Asset Insurance']:,.2f} / yr",
+            "Total (KES)": f"KES {opex_bd['Asset Insurance'] * 129.0:,.0f} / yr",
+        },
+        {
+            "Category": "OPEX (Annual Yr-1)",
+            "Item / Metric": "Cloud SCADA, Telemetry & M-Pesa Billing",
+            "Quantity": f"{res['n_houses']} homes",
+            "Unit Cost": f"KES {scada_kes_mo:,} / hh / mo",
+            "Total (USD)": f"${opex_bd['SCADA & Billing']:,.2f} / yr",
+            "Total (KES)": f"KES {opex_bd['SCADA & Billing'] * 129.0:,.0f} / yr",
+        },
+        {
+            "Category": "OPEX (One-Off Reserve)",
+            "Item / Metric": f"Year-{repl_yr} BESS & Router Refurbishment ({repl_pct}%)",
+            "Quantity": f"Year {repl_yr} (4% esc.)",
+            "Unit Cost": f"{repl_pct}% BESS+Router",
+            "Total (USD)": f"${opex_bd[f'Yr {repl_yr} Reserve']:,.2f} (base)",
+            "Total (KES)": f"KES {opex_bd[f'Yr {repl_yr} Reserve'] * 129.0:,.0f} (base)",
+        },
+        {
+            "Category": "Homeowner Economics",
+            "Item / Metric": f"Yr-1 Monthly Bill vs. KPLC ({res['hh_monthly_kwh']} kWh/mo)",
+            "Quantity": f"KES {res['hh_spv_lease_mo_kes']:,}/mo SPV",
+            "Unit Cost": f"KES {res['hh_kplc_mo_kes']:,}/mo KPLC",
+            "Total (USD)": f"${res['hh_net_savings_mo_kes'] / 129.0:,.2f} / mo saved",
+            "Total (KES)": f"KES {res['hh_net_savings_mo_kes']:,} / mo saved ({res['hh_net_savings_pct']}%)",
+        },
+        {
+            "Category": "Homeowner Economics",
+            "Item / Metric": "15-Year Cumulative Homeowner Savings",
+            "Quantity": f"Transfer Yr {lease_yrs}",
+            "Unit Cost": f"KES {res['hh_post_transfer_mo_kes']:,}/mo post-transfer",
+            "Total (USD)": f"${res['hh_15yr_savings_kes'] / 129.0:,.2f} / home",
+            "Total (KES)": f"KES {res['hh_15yr_savings_kes']:,} / home",
+        },
+        {
             "Category": "Financial Summary",
             "Item / Metric": "System Self-Sufficiency & P2P Sharing",
             "Quantity": f"{res['self_suff_pct']}%",
             "Unit Cost": f"{res['p2p_shared_kwh']} kWh/day P2P",
-            "Total (USD)": "-",
-            "Total (KES)": "-",
-        },
-        {
-            "Category": "Financial Summary",
-            "Item / Metric": f"Lease-to-Own Terms ({lease_yrs}-Yr Transfer, {discount_pct}% Discount)",
-            "Quantity": f"KES {fixed_fee:,}/mo fixed",
-            "Unit Cost": f"KES {kplc_tariff * (1 - discount_pct / 100.0):.2f}/kWh retail",
             "Total (USD)": "-",
             "Total (KES)": "-",
         },
@@ -479,7 +637,8 @@ with tab4:
             r = run_estate_simulation(
                 path, name, pv_kwp, batt_kwh, dc_bus_v, cable_mm2,
                 kplc_tariff, discount_pct, fixed_fee, anchor_kwh, lease_yrs,
-                pv_usd, batt_usd, router_usd
+                pv_usd, inv_usd, batt_usd, router_usd, cable_usd,
+                maint_pct, insur_pct, scada_kes_mo, repl_yr, repl_pct
             )
             port_rows.append({
                 "Estate": r["estate_name"],
@@ -487,6 +646,8 @@ with tab4:
                 "DC Ring (m)": r["ring_m"],
                 "SPV CapEx ($)": r["capex_usd"],
                 "CapEx/Home ($)": r["capex_per_hh_usd"],
+                "Yr-1 OPEX ($)": r["yr1_opex_usd"],
+                "HH Savings (KES/mo)": r["hh_net_savings_mo_kes"],
                 "Self-Sufficiency (%)": r["self_suff_pct"],
                 "Payback (Yrs)": r["payback_yr"],
                 "15-Yr IRR (%)": r["irr_pct"],
