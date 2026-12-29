@@ -39,6 +39,97 @@ def compute_irr(cashflows):
     return (best_x - 1.0) * 100.0
 
 
+def compute_adequacy_metrics(load_kw: np.ndarray, grid_backup_kw: np.ndarray, dt_h: float = 0.25) -> dict:
+    """
+    Computes Energy Index of Reliability (EIR), Expected Energy Not Served (EENS),
+    and Loss of Load Probability (LOLP) from the 24-hour nodal dispatch arrays.
+    """
+    total_demand_kwh = float(np.sum(load_kw) * dt_h)
+    eens_kwh = float(np.sum(grid_backup_kw) * dt_h)
+    eir_pct = max(0.0, (1.0 - (eens_kwh / total_demand_kwh)) * 100.0) if total_demand_kwh > 0 else 100.0
+
+    unserved_steps = int(np.sum(np.sum(grid_backup_kw, axis=0) > 0.01))
+    total_steps = load_kw.shape[1]
+    lolp_pct = (unserved_steps / total_steps) * 100.0
+    outage_hrs = unserved_steps * dt_h
+
+    return {
+        "eir_pct": round(eir_pct, 3),
+        "eens_kwh": round(eens_kwh, 2),
+        "lolp_pct": round(lolp_pct, 2),
+        "outage_hrs": round(outage_hrs, 2),
+    }
+
+
+def run_n1_contingency_analysis(
+    G_ring: nx.Graph,
+    peak_p2p_kw: dict,
+    v_nom: float = 380.0,
+    max_vdrop_pct: float = 5.0,
+    area_mm2: float = 2.5,
+) -> pd.DataFrame:
+    """
+    Evaluates DC bus voltage spread across all nodes in intact mode and under
+    every single-line (N-1) cable outage on the closed DC ring.
+    """
+    rho_cu = 0.0175
+    nodes = list(G_ring.nodes())
+    n = len(nodes)
+    idx_map = {node: i for i, node in enumerate(nodes)}
+
+    i_inj = np.array([(peak_p2p_kw.get(node, 0.0) * 1000.0) / v_nom for node in nodes])
+    scenarios = [("Intact Ring", None)] + [(f"Outage: H{u+1:02d}–H{v+1:02d}", (u, v)) for u, v in G_ring.edges()]
+    results = []
+
+    for label, cut_edge in scenarios:
+        G_sub = G_ring.copy()
+        if cut_edge is not None:
+            G_sub.remove_edge(*cut_edge)
+
+        is_connected = nx.is_connected(G_sub)
+        G_bus = np.zeros((n, n))
+
+        for u, v, data in G_sub.edges(data=True):
+            length_m = data.get("length_m", data.get("weight", 30.0))
+            r_loop = (2.0 * rho_cu * length_m) / area_mm2
+            g_line = 1.0 / r_loop
+            iu, iv = idx_map[u], idx_map[v]
+            G_bus[iu, iu] += g_line
+            G_bus[iv, iv] += g_line
+            G_bus[iu, iv] -= g_line
+            G_bus[iv, iu] -= g_line
+
+        G_reduced = G_bus[1:, 1:]
+        if not is_connected or n < 2 or np.linalg.cond(G_reduced) > 1e12:
+            results.append({
+                "Scenario": label,
+                "Connected": is_connected,
+                "Min Voltage (V)": np.nan,
+                "Max Voltage (V)": np.nan,
+                "Max V-Drop (%)": np.nan,
+                "Status": "FAIL (Islanded)",
+            })
+            continue
+
+        dv_reduced = np.linalg.solve(G_reduced, i_inj[1:])
+        v_nodes = v_nom + np.concatenate([[0.0], dv_reduced])
+        v_nodes = v_nodes - (np.mean(v_nodes) - v_nom)
+
+        max_vdrop = (np.max(np.abs(v_nodes - v_nom)) / v_nom) * 100.0
+        status = "PASS" if max_vdrop <= max_vdrop_pct else "FAIL (>5% V-Drop)"
+
+        results.append({
+            "Scenario": label,
+            "Connected": True,
+            "Min Voltage (V)": round(float(np.min(v_nodes)), 2),
+            "Max Voltage (V)": round(float(np.max(v_nodes)), 2),
+            "Max V-Drop (%)": round(float(max_vdrop), 2),
+            "Status": status,
+        })
+
+    return pd.DataFrame(results)
+
+
 @st.cache_data
 def run_estate_simulation(
     geojson_path,
@@ -162,6 +253,26 @@ def run_estate_simulation(
         v_bus_hist[:, t] = v_nodes
         p_share_hist[:, t] = p_bus_kw
 
+    # Reliability & N-1 Contingency Evaluation
+    adequacy = compute_adequacy_metrics(load_kw, grid_backup_hist, dt_h=dt_h)
+
+    peak_step = int(np.argmax(np.sum(np.abs(p_share_hist), axis=0)))
+    peak_p2p_kw = {i: float(p_share_hist[i, peak_step]) for i in range(n_houses)}
+    mean_inj = np.mean(list(peak_p2p_kw.values()))
+    peak_p2p_kw = {k: v - mean_inj for k, v in peak_p2p_kw.items()}
+
+    n1_df = run_n1_contingency_analysis(
+        ring_graph,
+        peak_p2p_kw=peak_p2p_kw,
+        v_nom=dc_bus_v,
+        max_vdrop_pct=5.0,
+        area_mm2=cable_mm2,
+    )
+    n1_all_pass = bool((n1_df["Status"] == "PASS").all())
+    n1_worst_vdrop = round(float(n1_df["Max V-Drop (%)"].max()), 2) if n1_df["Max V-Drop (%)"].notna().any() else np.nan
+    n1_pass_count = int((n1_df["Status"] == "PASS").sum())
+    n1_total_count = len(n1_df)
+
     # Financials (Lease-to-Own SPV)
     usd_to_kes = 129.0
     pv_cost = pv_kwp * n_houses * pv_usd_kwp
@@ -235,6 +346,14 @@ def run_estate_simulation(
         "n_houses": n_houses,
         "self_suff_pct": round(self_suff_pct, 1),
         "p2p_shared_kwh": round(p2p_shared_kwh, 1),
+        "eir_pct": adequacy["eir_pct"],
+        "eens_kwh": adequacy["eens_kwh"],
+        "lolp_pct": adequacy["lolp_pct"],
+        "outage_hrs": adequacy["outage_hrs"],
+        "n1_df": n1_df,
+        "n1_all_pass": n1_all_pass,
+        "n1_worst_vdrop": n1_worst_vdrop,
+        "n1_pass_summary": f"{n1_pass_count}/{n1_total_count} PASS",
         "capex_usd": round(capex_usd),
         "capex_per_hh_usd": round(capex_usd / n_houses),
         "yr1_opex_usd": round(yr1_opex_kes / usd_to_kes),
@@ -266,6 +385,51 @@ def run_estate_simulation(
         "v_bus_hist": v_bus_hist,
         "p_share_hist": p_share_hist,
     }
+
+
+@st.cache_data
+def run_battery_sweep(
+    geojson_path,
+    estate_name,
+    pv_kwp,
+    dc_bus_v,
+    cable_mm2,
+    kplc_tariff_kes,
+    retail_discount_pct,
+    fixed_cap_kes_mo,
+    anchor_kwh_day,
+    lease_years,
+    pv_usd_kwp,
+    inv_usd,
+    batt_usd_kwh,
+    router_usd_hh,
+    cable_usd_m,
+    maint_pct,
+    insur_pct,
+    scada_kes_hh_mo,
+    repl_yr,
+    repl_pct,
+) -> pd.DataFrame:
+    """Sweeps battery size per house from 5.0 to 15.0 kWh to evaluate EIR vs. IRR trade-offs."""
+    sweep_sizes = [5.0, 6.0, 7.0, 7.5, 8.0, 9.0, 10.0, 11.0, 12.0, 13.5, 15.0]
+    rows = []
+    for b_kwh in sweep_sizes:
+        sim = run_estate_simulation(
+            geojson_path, estate_name, pv_kwp, b_kwh, dc_bus_v, cable_mm2,
+            kplc_tariff_kes, retail_discount_pct, fixed_cap_kes_mo, anchor_kwh_day, lease_years,
+            pv_usd_kwp, inv_usd, batt_usd_kwh, router_usd_hh, cable_usd_m,
+            maint_pct, insur_pct, scada_kes_hh_mo, repl_yr, repl_pct
+        )
+        rows.append({
+            "Battery/Home (kWh)": b_kwh,
+            "EIR (%)": sim["eir_pct"],
+            "EENS (kWh/d)": sim["eens_kwh"],
+            "SPV CapEx ($)": sim["capex_usd"],
+            "CapEx/Home ($)": sim["capex_per_hh_usd"],
+            "Payback (Yrs)": sim["payback_yr"],
+            "15-Yr IRR (%)": sim["irr_pct"],
+        })
+    return pd.DataFrame(rows)
 
 
 # ================= SIDEBAR CONTROLS =================
@@ -347,17 +511,24 @@ res = run_estate_simulation(
 # ================= MAIN DASHBOARD =================
 st.title(f"⚡ {res['estate_name']} — DC Meshgrid & Energy Router Planner")
 
-c1, c2, c3, c4, c5, c6 = st.columns(6)
+c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
 c1.metric("Connected Homes", f"{res['n_houses']}")
 c2.metric("Closed DC Ring", f"{res['ring_m']} m", f"{round(res['ring_m']/res['n_houses'], 1)} m/hh")
 c3.metric("SPV Total CapEx", f"${res['capex_usd']:,}", f"${res['capex_per_hh_usd']:,}/hh")
 c4.metric("Self-Sufficiency", f"{res['self_suff_pct']}%", f"{res['p2p_shared_kwh']} kWh/d P2P")
-c5.metric("SPV Payback", f"{res['payback_yr']} yrs")
-c6.metric("SPV 15-Yr IRR", f"{res['irr_pct']}%")
+n1_label = f"N-1 PASS ({res['n1_worst_vdrop']}%)" if res["n1_all_pass"] else f"N-1 FAIL ({res['n1_worst_vdrop']}%)"
+c5.metric(
+    "Reliability (EIR)",
+    f"{res['eir_pct']}%",
+    n1_label,
+    delta_color="normal" if res["n1_all_pass"] else "inverse",
+)
+c6.metric("SPV Payback", f"{res['payback_yr']} yrs")
+c7.metric("SPV 15-Yr IRR", f"{res['irr_pct']}%")
 
 tab1, tab2, tab3, tab4 = st.tabs([
     "🗺️ DC Ring Cabling Schematic",
-    "🔋 24-Hr DC Droop Simulation",
+    "🔋 24-Hr DC Droop & Reliability",
     "💰 SPV CapEx & Cash Flows",
     "🏢 Multi-Estate Portfolio Roll-Up",
 ])
@@ -433,6 +604,33 @@ with tab2:
     st.pyplot(fig2)
     plt.close(fig2)
 
+    st.divider()
+    st.subheader("🛡️ Supply Adequacy & N-1 Contingency Analysis")
+
+    r1, r2, r3, r4 = st.columns(4)
+    r1.metric("Energy Index of Reliability (EIR)", f"{res['eir_pct']}%", "Target ≥ 99.0%")
+    r2.metric("Expected Energy Not Served (EENS)", f"{res['eens_kwh']} kWh/day", "Grid backup draw")
+    r3.metric("Loss of Load Probability (LOLP)", f"{res['lolp_pct']}%", f"{res['outage_hrs']} hrs/day backup")
+    r4.metric(
+        "N-1 Contingency Status",
+        "PASS" if res["n1_all_pass"] else "FAIL",
+        f"{res['n1_pass_summary']} • Max V-Drop {res['n1_worst_vdrop']}%",
+        delta_color="normal" if res["n1_all_pass"] else "inverse",
+    )
+
+    if not res["n1_all_pass"]:
+        st.error(
+            f"⚠️ Some N-1 line outages cause islanding or exceed the 5.0% DC bus voltage drop limit "
+            f"(worst: {res['n1_worst_vdrop']}%). Try increasing **DC Ring Copper Size (mm²)** or switching to **380V DC Bus**."
+        )
+    else:
+        st.success(
+            f"✅ All {res['n1_pass_summary']} single-line cable outages remain 100% connected within the ±5.0% voltage window "
+            f"(worst-case voltage drop: **{res['n1_worst_vdrop']}%**)."
+        )
+
+    st.dataframe(res["n1_df"], width="stretch", hide_index=True)
+
 with tab3:
     col_a, col_b = st.columns(2)
     with col_a:
@@ -461,6 +659,66 @@ with tab3:
         ax3b.legend()
         st.pyplot(fig3b)
         plt.close(fig3b)
+
+    st.divider()
+    st.subheader("⚖️ Battery Sizing Optimization: Reliability (EIR) vs. 15-Yr IRR")
+
+    df_sweep = run_battery_sweep(
+        active_path, active_name, pv_kwp, dc_bus_v, cable_mm2,
+        kplc_tariff, discount_pct, fixed_fee, anchor_kwh, lease_yrs,
+        pv_usd, inv_usd, batt_usd, router_usd, cable_usd,
+        maint_pct, insur_pct, scada_kes_mo, repl_yr, repl_pct
+    )
+
+    viable = df_sweep[df_sweep["EIR (%)"] >= 99.0]
+    if not viable.empty:
+        sweet_row = viable.loc[viable["15-Yr IRR (%)"].idxmax()]
+    else:
+        sweet_row = df_sweep.loc[df_sweep["EIR (%)"].idxmax()]
+
+    st.info(
+        f"🎯 **Optimal Sweet Spot:** **{sweet_row['Battery/Home (kWh)']} kWh/home** hits "
+        f"**{sweet_row['EIR (%)']}% EIR** while maximizing SPV return at **{sweet_row['15-Yr IRR (%)']}% IRR** "
+        f"(${int(sweet_row['CapEx/Home ($)'] ):,}/home CapEx)."
+    )
+
+    sweep_col1, sweep_col2 = st.columns([1.25, 1])
+    with sweep_col1:
+        fig_sw, ax_eir = plt.subplots(figsize=(7.2, 4.3))
+        ax_irr = ax_eir.twinx()
+
+        x_b = df_sweep["Battery/Home (kWh)"]
+        l1 = ax_eir.plot(x_b, df_sweep["EIR (%)"], marker="o", color="#0284c7", lw=2.3, label="Reliability — EIR (%)")
+        l2 = ax_irr.plot(x_b, df_sweep["15-Yr IRR (%)"], marker="s", color="#ea580c", lw=2.3, linestyle="--", label="15-Yr SPV IRR (%)")
+
+        ax_eir.axhline(99.0, color="#16a34a", linestyle=":", lw=1.2, label="99.0% EIR Target")
+        ax_eir.axvline(batt_kwh, color="#64748b", linestyle="-.", lw=1.2, label=f"Selected ({batt_kwh} kWh)")
+        ax_eir.scatter(
+            [sweet_row["Battery/Home (kWh)"]],
+            [sweet_row["EIR (%)"]],
+            s=130,
+            facecolor="#facc15",
+            edgecolor="#0f172a",
+            linewidth=1.5,
+            zorder=6,
+            label=f"Sweet Spot ({sweet_row['Battery/Home (kWh)']} kWh)",
+        )
+
+        ax_eir.set_xlabel("Battery Capacity per Home (kWh)")
+        ax_eir.set_ylabel("Energy Index of Reliability — EIR (%)", color="#0284c7", fontweight="bold")
+        ax_irr.set_ylabel("15-Yr Unlevered IRR (%)", color="#ea580c", fontweight="bold")
+        ax_eir.set_title("Battery Sizing Trade-Off Curve (5–15 kWh/home)")
+        ax_eir.grid(True, alpha=0.25)
+
+        handles1, labels1 = ax_eir.get_legend_handles_labels()
+        handles2, labels2 = ax_irr.get_legend_handles_labels()
+        ax_eir.legend(handles1 + handles2, labels1 + labels2, loc="center right", fontsize=7.5, framealpha=0.92)
+
+        st.pyplot(fig_sw)
+        plt.close(fig_sw)
+
+    with sweep_col2:
+        st.dataframe(df_sweep, width="stretch", hide_index=True, height=340)
 
     st.divider()
     st.subheader("🏠 Homeowner Economics & Monthly Savings vs. KPLC")
@@ -601,12 +859,12 @@ with tab3:
             "Total (KES)": f"KES {res['hh_15yr_savings_kes']:,} / home",
         },
         {
-            "Category": "Financial Summary",
-            "Item / Metric": "System Self-Sufficiency & P2P Sharing",
-            "Quantity": f"{res['self_suff_pct']}%",
-            "Unit Cost": f"{res['p2p_shared_kwh']} kWh/day P2P",
+            "Category": "Technical & Reliability",
+            "Item / Metric": "Energy Index of Reliability (EIR) & N-1 Contingency",
+            "Quantity": f"{res['eir_pct']}% EIR",
+            "Unit Cost": f"{res['n1_pass_summary']} (Max V-Drop {res['n1_worst_vdrop']}%)",
             "Total (USD)": "-",
-            "Total (KES)": "-",
+            "Total (KES)": f"EENS: {res['eens_kwh']} kWh/d • LOLP: {res['lolp_pct']}%",
         },
         {
             "Category": "Financial Summary",
@@ -648,7 +906,8 @@ with tab4:
                 "CapEx/Home ($)": r["capex_per_hh_usd"],
                 "Yr-1 OPEX ($)": r["yr1_opex_usd"],
                 "HH Savings (KES/mo)": r["hh_net_savings_mo_kes"],
-                "Self-Sufficiency (%)": r["self_suff_pct"],
+                "EIR (%)": r["eir_pct"],
+                "N-1 Status": "PASS" if r["n1_all_pass"] else "FAIL",
                 "Payback (Yrs)": r["payback_yr"],
                 "15-Yr IRR (%)": r["irr_pct"],
             })
