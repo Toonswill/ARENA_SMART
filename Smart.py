@@ -319,169 +319,181 @@ st.dataframe(pd.DataFrame({
 st.caption("Revenue is before equipment, metering and maintenance costs. "
            "30 days assumes every day matches this forecast.")
 
-# --- Investor returns on the solar system ---
-year = 365 * YIELD / 100
-pv_year = P_pv.sum() * year
-capex = CAPEX_RATE * (PV_KWP if BASIS == "Per kWp installed" else pv_year)
-revenue = unit_solar.sum() * SOLAR_PRICE * year   # only solar actually used
-opex = capex * OPEX_PCT / 100 + OPEX_FIXED
-depreciation = capex / LIFE                       # straight line
-taxable = revenue - opex - depreciation
-tax = max(0.0, taxable) * TAX / 100
-net_profit = taxable - tax
-cash_flow = revenue - opex - tax
+# --- Investor information: hidden until the button is pressed ---
+if "show_investor" not in st.session_state:
+    st.session_state.show_investor = False
 
-st.subheader("Solar investment (yearly, KES)")
-r1, r2, r3 = st.columns(3)
-r1.metric("CAPEX", f"{capex:,.0f}")
-r2.metric("Gross revenue", f"{revenue:,.0f}")
-r3.metric("OPEX", f"{opex:,.0f}")
-r1.metric("Net profit", f"{net_profit:,.0f}")
-r2.metric("ROI per year", f"{100 * net_profit / capex:.1f}%" if capex else "n/a")
-r3.metric("Simple payback",
-          f"{capex / cash_flow:.1f} years" if cash_flow > 0 else "Never")
-st.caption("Net profit is after OPEX, straight-line depreciation and tax. "
-           "Payback uses yearly cash flow (depreciation added back). "
-           "Excludes loan interest, panel ageing and price changes.")
+def toggle_investor():
+    st.session_state.show_investor = not st.session_state.show_investor
 
-# --- Investor scorecard ---
-sold = unit_solar.sum() * year                    # solar kWh sold per year
-payback = f"{capex / cash_flow:.1f} years" if cash_flow > 0 else "Not reached"
-roi = f"{100 * net_profit / capex:.1f}%" if capex else "n/a"
-floor = f"KES {(opex + depreciation) / sold:.2f}" if sold else "n/a"
-blended = f"KES {bill.sum() / (used.sum() * days):.2f}" if used.sum() else "n/a"
+st.button("Hide investor information" if st.session_state.show_investor
+          else "Show investor information",
+          on_click=toggle_investor, type="primary")
 
-def tile(label, value, note=""):
-    return ('<div style="background:#fff;border-radius:10px;padding:14px;color:#10231c">'
-            f'<div style="font-size:12px;color:#5b6b64">{label}</div>'
-            f'<div style="font-size:23px;font-weight:700">{value}</div>'
-            f'<div style="font-size:11px;color:#5b6b64">{note}</div></div>')
+if st.session_state.show_investor:
+    # --- Investor returns on the solar system ---
+    year = 365 * YIELD / 100
+    pv_year = P_pv.sum() * year
+    capex = CAPEX_RATE * (PV_KWP if BASIS == "Per kWp installed" else pv_year)
+    revenue = unit_solar.sum() * SOLAR_PRICE * year   # only solar actually used
+    opex = capex * OPEX_PCT / 100 + OPEX_FIXED
+    depreciation = capex / LIFE                       # straight line
+    taxable = revenue - opex - depreciation
+    tax = max(0.0, taxable) * TAX / 100
+    net_profit = taxable - tax
+    cash_flow = revenue - opex - tax
 
-def row(title, tiles):
-    return (f'<div style="margin:16px 0 8px;font-weight:700;color:#f5b700">{title}</div>'
-            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">'
-            + "".join(tiles) + "</div>")
+    st.subheader("Solar investment (yearly, KES)")
+    r1, r2, r3 = st.columns(3)
+    r1.metric("CAPEX", f"{capex:,.0f}")
+    r2.metric("Gross revenue", f"{revenue:,.0f}")
+    r3.metric("OPEX", f"{opex:,.0f}")
+    r1.metric("Net profit", f"{net_profit:,.0f}")
+    r2.metric("ROI per year", f"{100 * net_profit / capex:.1f}%" if capex else "n/a")
+    r3.metric("Simple payback",
+              f"{capex / cash_flow:.1f} years" if cash_flow > 0 else "Never")
+    st.caption("Net profit is after OPEX, straight-line depreciation and tax. "
+               "Payback uses yearly cash flow (depreciation added back). "
+               "Excludes loan interest, panel ageing and price changes.")
 
-card = (
-    '<div style="background:#0f3d2e;color:#fff;border-radius:16px;padding:24px;'
-    'font-family:sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact">'
-    '<div style="font-size:26px;font-weight:800">ARENA SMART WATER HEATER SYSTEM</div>'
-    f'<div style="opacity:.8">Investor scorecard · {N} flats · {heater.lower()} · shared carport solar</div>'
-    + row("Investment", [
-        tile("Solar size", f"{PV_KWP:,.1f} kWp", f"{pv_year:,.0f} kWh a year"),
-        tile("CAPEX", f"KES {capex:,.0f}"),
-        tile("OPEX", f"KES {opex:,.0f}", "per year")])
-    + row("Returns (per year)", [
-        tile("Gross revenue", f"KES {revenue:,.0f}", f"{sold:,.0f} kWh sold"),
-        tile("Net profit", f"KES {net_profit:,.0f}", "after depreciation and tax"),
-        tile("ROI", roi, "net profit / CAPEX"),
-        tile("Break-even point", payback, "simple payback")])
-    + row("Customer offer", [
-        tile("Solar cost to user", f"KES {SOLAR_PRICE:.2f}/kWh"),
-        tile("Discount on grid", f"{DISCOUNT:.0f}%", f"grid KES {GRID_PRICE:.2f}/kWh"),
-        tile("Average cost to user", blended, "solar and grid combined, per kWh"),
-        tile("Break-even solar price", floor, "covers OPEX and depreciation")])
-    + '<div style="font-size:11px;opacity:.75;margin-top:16px">'
-    f'Model estimate, not measured performance. Based on the forecast for {forecast_date}, '
-    f'scaled to {YIELD:.0f}% across a year, over a {LIFE:.0f}-year life with {TAX:.0f}% tax. '
-    'Excludes financing costs, panel ageing and price changes.</div></div>')
+    # --- Investor scorecard ---
+    sold = unit_solar.sum() * year                    # solar kWh sold per year
+    payback = f"{capex / cash_flow:.1f} years" if cash_flow > 0 else "Not reached"
+    roi = f"{100 * net_profit / capex:.1f}%" if capex else "n/a"
+    floor = f"KES {(opex + depreciation) / sold:.2f}" if sold else "n/a"
+    blended = f"KES {bill.sum() / (used.sum() * days):.2f}" if used.sum() else "n/a"
 
-st.subheader("Investor scorecard")
-st.markdown(card, unsafe_allow_html=True)
-page = ('<!doctype html><html><head><meta charset="utf-8">'
-        '<title>ARENA Smart Water Heater System</title></head><body>'
-        + card + "</body></html>")
-st.download_button("Download scorecard", page, "arena_scorecard.html", "text/html")
-st.download_button("Download scorecard (PNG)", card_png(card),
-                   "arena_scorecard.png", "image/png")
+    def tile(label, value, note=""):
+        return ('<div style="background:#fff;border-radius:10px;padding:14px;color:#10231c">'
+                f'<div style="font-size:12px;color:#5b6b64">{label}</div>'
+                f'<div style="font-size:23px;font-weight:700">{value}</div>'
+                f'<div style="font-size:11px;color:#5b6b64">{note}</div></div>')
 
-# --- Phased rollout: scales the modelled block's per-flat results ---
-st.header("Rollout plan")
-plan = st.data_editor(
-    pd.DataFrame({"Phase": [1, 2, 3, 4, 5],
-                  "Flats added": [20, 100, 200, 300, 382],
-                  "Build year": [0, 1, 2, 3, 4]}),
-    hide_index=True, disabled=["Phase"], key="plan")
-saving_pct = st.number_input("CAPEX reduction per later phase (%)", 0.0, 20.0, 0.0, 1.0)
-plan = plan.fillna(0)
-total_units = int(plan["Flats added"].sum())
-if total_units != 1002:
-    st.warning(f"The phases add up to {total_units:,} flats, not 1,002.")
+    def row(title, tiles):
+        return (f'<div style="margin:16px 0 8px;font-weight:700;color:#f5b700">{title}</div>'
+                '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px">'
+                + "".join(tiles) + "</div>")
 
-years = np.arange(int(plan["Build year"].max()) + int(LIFE) + 1)
-units_on = np.zeros(len(years))
-flow = np.zeros(len(years))
-phase_capex = []
-for k, p in enumerate(plan.itertuples(index=False)):
-    flats, start = p[1], int(p[2])
-    cost_k = capex / N * flats * (1 - saving_pct / 100) ** k
-    rev_k, opex_k = revenue / N * flats, opex / N * flats
-    tax_k = max(0.0, rev_k - opex_k - cost_k / LIFE) * TAX / 100
-    live = slice(start + 1, start + 1 + int(LIFE))   # earns from next year
-    flow[start] -= cost_k
-    flow[live] += rev_k - opex_k - tax_k
-    units_on[live] += flats
-    phase_capex.append(cost_k)
+    card = (
+        '<div style="background:#0f3d2e;color:#fff;border-radius:16px;padding:24px;'
+        'font-family:sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact">'
+        '<div style="font-size:26px;font-weight:800">ARENA SMART WATER HEATER SYSTEM</div>'
+        f'<div style="opacity:.8">Investor scorecard · {N} flats · {heater.lower()} · shared carport solar</div>'
+        + row("Investment", [
+            tile("Solar size", f"{PV_KWP:,.1f} kWp", f"{pv_year:,.0f} kWh a year"),
+            tile("CAPEX", f"KES {capex:,.0f}"),
+            tile("OPEX", f"KES {opex:,.0f}", "per year")])
+        + row("Returns (per year)", [
+            tile("Gross revenue", f"KES {revenue:,.0f}", f"{sold:,.0f} kWh sold"),
+            tile("Net profit", f"KES {net_profit:,.0f}", "after depreciation and tax"),
+            tile("ROI", roi, "net profit / CAPEX"),
+            tile("Break-even point", payback, "simple payback")])
+        + row("Customer offer", [
+            tile("Solar cost to user", f"KES {SOLAR_PRICE:.2f}/kWh"),
+            tile("Discount on grid", f"{DISCOUNT:.0f}%", f"grid KES {GRID_PRICE:.2f}/kWh"),
+            tile("Average cost to user", blended, "solar and grid combined, per kWh"),
+            tile("Break-even solar price", floor, "covers OPEX and depreciation")])
+        + '<div style="font-size:11px;opacity:.75;margin-top:16px">'
+        f'Model estimate, not measured performance. Based on the forecast for {forecast_date}, '
+        f'scaled to {YIELD:.0f}% across a year, over a {LIFE:.0f}-year life with {TAX:.0f}% tax. '
+        'Excludes financing costs, panel ageing and price changes.</div></div>')
 
-cum = flow.cumsum()
-funding = -min(0.0, cum.min())
-recovered = [int(y) for y in years[1:] if cum[y] >= 0 and cum[y - 1] < 0]
-even = f"Year {recovered[-1]}" if recovered and cum[-1] >= 0 else "Not reached"
+    st.subheader("Investor scorecard")
+    st.markdown(card, unsafe_allow_html=True)
+    page = ('<!doctype html><html><head><meta charset="utf-8">'
+            '<title>ARENA Smart Water Heater System</title></head><body>'
+            + card + "</body></html>")
+    st.download_button("Download scorecard", page, "arena_scorecard.html", "text/html")
+    st.download_button("Download scorecard (PNG)", card_png(card),
+                       "arena_scorecard.png", "image/png")
 
-# IRR by bisection
-def npv(rate):
-    return (flow / (1 + rate) ** years).sum()
+    # --- Phased rollout: scales the modelled block's per-flat results ---
+    st.header("Rollout plan")
+    plan = st.data_editor(
+        pd.DataFrame({"Phase": [1, 2, 3, 4, 5],
+                      "Flats added": [20, 100, 200, 300, 382],
+                      "Build year": [0, 1, 2, 3, 4]}),
+        hide_index=True, disabled=["Phase"], key="plan")
+    saving_pct = st.number_input("CAPEX reduction per later phase (%)", 0.0, 20.0, 0.0, 1.0)
+    plan = plan.fillna(0)
+    total_units = int(plan["Flats added"].sum())
+    if total_units != 1002:
+        st.warning(f"The phases add up to {total_units:,} flats, not 1,002.")
 
-lo, hi = -0.99, 2.0
-for _ in range(100):
-    mid = (lo + hi) / 2
-    lo, hi = (mid, hi) if npv(mid) > 0 else (lo, mid)
-irr = f"{100 * mid:.1f}%" if -0.98 < mid < 1.99 else "n/a"
+    years = np.arange(int(plan["Build year"].max()) + int(LIFE) + 1)
+    units_on = np.zeros(len(years))
+    flow = np.zeros(len(years))
+    phase_capex = []
+    for k, p in enumerate(plan.itertuples(index=False)):
+        flats, start = p[1], int(p[2])
+        cost_k = capex / N * flats * (1 - saving_pct / 100) ** k
+        rev_k, opex_k = revenue / N * flats, opex / N * flats
+        tax_k = max(0.0, rev_k - opex_k - cost_k / LIFE) * TAX / 100
+        live = slice(start + 1, start + 1 + int(LIFE))   # earns from next year
+        flow[start] -= cost_k
+        flow[live] += rev_k - opex_k - tax_k
+        units_on[live] += flats
+        phase_capex.append(cost_k)
 
-phases = plan.assign(**{
-    "Total flats": plan["Flats added"].cumsum(),
-    "Solar kWp added": (PV_KWP / N * plan["Flats added"]).round(0),
-    "CAPEX (KES)": np.round(phase_capex)})
-st.dataframe(phases, hide_index=True)
+    cum = flow.cumsum()
+    funding = -min(0.0, cum.min())
+    recovered = [int(y) for y in years[1:] if cum[y] >= 0 and cum[y - 1] < 0]
+    even = f"Year {recovered[-1]}" if recovered and cum[-1] >= 0 else "Not reached"
 
-yr = pd.Index(years, name="Year")
-st.subheader("Flats in operation")
-st.bar_chart(pd.DataFrame({"Flats": units_on}, index=yr))
-st.subheader("Cumulative investor cash flow (KES million)")
-st.line_chart(pd.DataFrame({"Cumulative cash": cum / 1e6}, index=yr))
+    # IRR by bisection
+    def npv(rate):
+        return (flow / (1 + rate) ** years).sum()
 
-programme = (
-    '<div style="background:#0f3d2e;color:#fff;border-radius:16px;padding:24px;'
-    'font-family:sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact">'
-    '<div style="font-size:26px;font-weight:800">ARENA SMART WATER HEATER SYSTEM</div>'
-    f'<div style="opacity:.8">Rollout scorecard · {total_units:,} flats in 5 phases</div>'
-    + row("Scale and funding", [
-        tile("Solar size", f"{PV_KWP / N * total_units / 1000:,.2f} MWp"),
-        tile("Total CAPEX", f"KES {sum(phase_capex) / 1e6:,.1f} M"),
-        tile("Peak funding need", f"KES {funding / 1e6:,.1f} M", "after reinvesting cash")])
-    + row("At full scale", [
-        tile("Gross revenue", f"KES {revenue / N * total_units / 1e6:,.1f} M", "per year"),
-        tile("OPEX", f"KES {opex / N * total_units / 1e6:,.1f} M", "per year"),
-        tile("Net profit", f"KES {net_profit / N * total_units / 1e6:,.1f} M", "per year")])
-    + row("Investor returns", [
-        tile("ROI", roi, "yearly, per block"),
-        tile("Project IRR", irr),
-        tile("Break-even", even, "cumulative cash turns positive")])
-    + row("Customer offer", [
-        tile("Solar cost to user", f"KES {SOLAR_PRICE:.2f}/kWh"),
-        tile("Discount on grid", f"{DISCOUNT:.0f}%")])
-    + '<div style="font-size:11px;opacity:.75;margin-top:16px">Model estimate. Scales a '
-    f'{N}-flat block linearly from one day of forecast. Excludes financing costs, '
-    'panel ageing, price changes and site differences.</div></div>')
+    lo, hi = -0.99, 2.0
+    for _ in range(100):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if npv(mid) > 0 else (lo, mid)
+    irr = f"{100 * mid:.1f}%" if -0.98 < mid < 1.99 else "n/a"
 
-st.subheader("Rollout scorecard")
-st.markdown(programme, unsafe_allow_html=True)
-st.download_button(
-    "Download rollout scorecard",
-    '<!doctype html><meta charset="utf-8"><title>ARENA rollout</title>' + programme,
-    "arena_rollout.html", "text/html")
-st.download_button("Download rollout scorecard (PNG)", card_png(programme),
-                   "arena_rollout.png", "image/png")
+    phases = plan.assign(**{
+        "Total flats": plan["Flats added"].cumsum(),
+        "Solar kWp added": (PV_KWP / N * plan["Flats added"]).round(0),
+        "CAPEX (KES)": np.round(phase_capex)})
+    st.dataframe(phases, hide_index=True)
+
+    yr = pd.Index(years, name="Year")
+    st.subheader("Flats in operation")
+    st.bar_chart(pd.DataFrame({"Flats": units_on}, index=yr))
+    st.subheader("Cumulative investor cash flow (KES million)")
+    st.line_chart(pd.DataFrame({"Cumulative cash": cum / 1e6}, index=yr))
+
+    programme = (
+        '<div style="background:#0f3d2e;color:#fff;border-radius:16px;padding:24px;'
+        'font-family:sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact">'
+        '<div style="font-size:26px;font-weight:800">ARENA SMART WATER HEATER SYSTEM</div>'
+        f'<div style="opacity:.8">Rollout scorecard · {total_units:,} flats in 5 phases</div>'
+        + row("Scale and funding", [
+            tile("Solar size", f"{PV_KWP / N * total_units / 1000:,.2f} MWp"),
+            tile("Total CAPEX", f"KES {sum(phase_capex) / 1e6:,.1f} M"),
+            tile("Peak funding need", f"KES {funding / 1e6:,.1f} M", "after reinvesting cash")])
+        + row("At full scale", [
+            tile("Gross revenue", f"KES {revenue / N * total_units / 1e6:,.1f} M", "per year"),
+            tile("OPEX", f"KES {opex / N * total_units / 1e6:,.1f} M", "per year"),
+            tile("Net profit", f"KES {net_profit / N * total_units / 1e6:,.1f} M", "per year")])
+        + row("Investor returns", [
+            tile("ROI", roi, "yearly, per block"),
+            tile("Project IRR", irr),
+            tile("Break-even", even, "cumulative cash turns positive")])
+        + row("Customer offer", [
+            tile("Solar cost to user", f"KES {SOLAR_PRICE:.2f}/kWh"),
+            tile("Discount on grid", f"{DISCOUNT:.0f}%")])
+        + '<div style="font-size:11px;opacity:.75;margin-top:16px">Model estimate. Scales a '
+        f'{N}-flat block linearly from one day of forecast. Excludes financing costs, '
+        'panel ageing, price changes and site differences.</div></div>')
+
+    st.subheader("Rollout scorecard")
+    st.markdown(programme, unsafe_allow_html=True)
+    st.download_button(
+        "Download rollout scorecard",
+        '<!doctype html><meta charset="utf-8"><title>ARENA rollout</title>' + programme,
+        "arena_rollout.html", "text/html")
+    st.download_button("Download rollout scorecard (PNG)", card_png(programme),
+                       "arena_rollout.png", "image/png")
 
 flat = int(st.number_input("Show flat", 1, N, 1))
 st.subheader(f"Flat {flat}: tank temperature (°C)")
