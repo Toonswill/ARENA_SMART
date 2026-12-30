@@ -92,15 +92,31 @@ def go_home():
     del st.session_state["segment"]
 
 if "segment" not in st.session_state:
-    st.title("Welcome to ARENA")
-    st.subheader("Africa Renewables Investment")
-    st.write("Choose what you would like to see.")
+    st.markdown("""
+<style>
+@keyframes rise {from {opacity:0; transform:translateY(18px)} to {opacity:1; transform:none}}
+.hero {background:linear-gradient(135deg,#0f3d2e,#1c6b4a); border-radius:20px;
+       padding:48px 24px; text-align:center; color:#fff; animation:rise .9s ease-out;
+       margin-bottom:20px}
+.hero .top {letter-spacing:3px; font-size:14px; color:#f5b700; font-weight:700}
+.hero .name {font-size:clamp(28px,4.5vw,48px); font-weight:800; line-height:1.2; margin:12px 0}
+.hero .sub {font-size:17px; opacity:.85}
+.stButton button {border:2px solid #1c6b4a; border-radius:10px; font-weight:700}
+.stButton button:hover {background:#f5b700; border-color:#f5b700; color:#10231c}
+</style>
+<div class="hero">
+<div class="top">☀ AFRICA RENEWABLES ADVANCEMENT</div>
+<div class="name">Welcome to ARENA<br>Techno-Economic Simulator</div>
+<div class="sub">Size the solar. Test the numbers. See the returns. Make the Decision</div>
+</div>
+""", unsafe_allow_html=True)
+    st.subheader("Choose what you would like to see")
     for column, segment, about in zip(
             st.columns(2), ["Gated apartments", "Gated estates"],
             ["Blocks of flats sharing solar for water heating.",
              "Standalone houses: water heating, home backup or both."]):
         with column.container(border=True):
-            st.header(segment)
+            st.header(("🏢 " if "apartments" in segment else "🏡 ") + segment)
             st.write(about)
             for portal in ["Engineer", "Investor"]:
                 st.button(f"{portal} portal", key=f"{segment}_{portal}",
