@@ -38,10 +38,30 @@ def safe(text):
 
 def versions(segment, title):
     """Oldest first: files are named v001_..., v002_..."""
-    return sorted((ROOT / segment / safe(title)).glob("v*"))
+    return sorted((ROOT / segment / safe(title)).glob("v*"),
+                  key=lambda p: int(re.match(r"v(\d+)", p.name).group(1)))
 
 
 ACCESS = Path(__file__).with_name("arena_access.json")
+
+
+def number_of(path):
+    return int(re.match(r"v(\d+)", path.name).group(1))
+
+
+def latest_number(segment, title):
+    return max((number_of(p) for p in versions(segment, title)), default=0)
+
+
+def view_button(path):
+    """Open or close the on-screen viewer."""
+    key = f"view_{path}"
+    is_open = st.session_state.get(key, False)
+    st.button("Close document" if is_open else "View document", key=f"btn_{path}",
+              type="primary",
+              on_click=lambda: st.session_state.update({key: not is_open}))
+    if is_open:
+        show(path)
 
 
 def show(path):
@@ -93,9 +113,9 @@ def review_page():
         return
     title = st.selectbox("Template", ready)
     path = versions(segment, title)[-1]
-    number = len(versions(segment, title))
+    number = number_of(path)
     st.write(f"Version {number}")
-    show(path)
+    view_button(path)
 
     with st.form(f"review_{segment}_{title}", clear_on_submit=True):
         name = st.text_input("Your name")
@@ -139,7 +159,7 @@ def render(segment):
 
     st.dataframe(pd.DataFrame([{
         "Template": t,
-        "Version": len(versions(segment, t)) or "Not uploaded",
+        "Version": latest_number(segment, t) or "Not uploaded",
         "Status": record(t)["status"],
         "Comments": len(record(t)["comments"])} for t in titles]).astype(str),
         hide_index=True)
@@ -172,7 +192,7 @@ def render(segment):
             if upload:
                 folder = ROOT / segment / safe(title)
                 folder.mkdir(parents=True, exist_ok=True)
-                number = len(versions(segment, title)) + 1
+                number = latest_number(segment, title) + 1
                 (folder / f"v{number:03d}_{safe(upload.name)}").write_bytes(upload.getvalue())
                 # A new version has not been approved yet
                 if status == "Approved":
@@ -182,7 +202,7 @@ def render(segment):
                 item["comments"].append({
                     "Date": dt.date.today().isoformat(),
                     "By": reviewer.strip() or "Not named",
-                    "Version": len(versions(segment, title)),
+                    "Version": latest_number(segment, title),
                     "Comment": comment.strip()})
             ROOT.mkdir(exist_ok=True)
             LOG.write_text(json.dumps(log, indent=1), encoding="utf-8")
@@ -192,10 +212,22 @@ def render(segment):
     files = versions(segment, title)
     if files:
         shown = st.selectbox("Read version", files[::-1], format_func=lambda p: p.name)
-        show(shown)
+        view_button(shown)
     for path in reversed(versions(segment, title)):
         st.download_button(f"Download {path.name}", path.read_bytes(), path.name,
                            key=str(path))
+    if len(files) > 1:
+        with st.expander("Delete old versions"):
+            old = st.multiselect("Versions to delete (the latest is kept)",
+                                 files[:-1], format_func=lambda p: p.name,
+                                 key=f"del_{segment}_{title}")
+            sure = st.checkbox("I understand this cannot be undone",
+                               key=f"sure_{segment}_{title}_{len(files)}")
+            if st.button("Delete selected", disabled=not (old and sure)):
+                for p in old:
+                    p.unlink(missing_ok=True)
+                st.rerun()
+
     if item["comments"]:
         st.subheader("Review comments")
         st.dataframe(pd.DataFrame(item["comments"]), hide_index=True)
