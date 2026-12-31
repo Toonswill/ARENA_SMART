@@ -473,5 +473,155 @@
    0.0
   ]
  },
- "rating_Electric element": 2.0
+ "rating_Electric element": 2.0,
+ "Working capital (% of CAPEX)": 5.0,
+ "Team and office for estates (KES a year)": 0,
+ "Heater capacity (kW)": 2.0,
+ "Heating hours a day": 2.0,
+ "Backup power (kW)": 5.0,
+ "Battery (kWh)": 10,
+ "Daytime essential use (kWh)": 1.5,
+ "Design sun hours a day": 4.5,
+ "PV performance ratio": 0.8,
+ "Panel size (W)": 625,
+ "Inverter margin (%)": 25.0,
+ "Usable battery (%)": 90.0,
+ "Charging efficiency (%)": 92.0,
+ "Cable run per house (m)": 30.0,
+ "Combined: heater pauses when backup load is high": false,
+ "estate_cost": {
+  "columns": [
+   "Price (KES)"
+  ],
+  "index": [
+   "Solar panel, each",
+   "Battery, per 5 kWh",
+   "Smart water heater, up to 2 kW",
+   "Smart water heater, 3 kW",
+   "Smart water heater controller and sensors (extra)",
+   "Mounting, per panel",
+   "Cable, per metre",
+   "Protection and accessories",
+   "Installation labour, per panel",
+   "Installation labour, per house",
+   "Commissioning, per house",
+   "Transport, per house",
+   "Contingency (%)"
+  ],
+  "data": [
+   [
+    12500
+   ],
+   [
+    90000
+   ],
+   [
+    35000
+   ],
+   [
+    50000
+   ],
+   [
+    20000
+   ],
+   [
+    0
+   ],
+   [
+    0
+   ],
+   [
+    0
+   ],
+   [
+    0
+   ],
+   [
+    30000
+   ],
+   [
+    5000
+   ],
+   [
+    3000
+   ],
+   [
+    5
+   ]
+  ]
+ },
+ "estate_inv": {
+  "columns": [
+   "kW",
+   "Price (KES)"
+  ],
+  "index": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5
+  ],
+  "data": [
+   [
+    3,
+    45000
+   ],
+   [
+    5,
+    50000
+   ],
+   [
+    6,
+    55000
+   ],
+   [
+    8,
+    75000
+   ],
+   [
+    10,
+    100000
+   ],
+   [
+    12,
+    125000
+   ]
+  ]
+ },
+ "estate_biz": {
+  "columns": [
+   "1. Water heating",
+   "2. Home backup",
+   "3. Combined"
+  ],
+  "index": [
+   "OPEX (KES a year per house)",
+   "Monthly fee (KES)",
+   "Number of houses"
+  ],
+  "data": [
+   [
+    4000.0,
+    15000.0,
+    18000.0
+   ],
+   [
+    3000.0,
+    5000.0,
+    10000.0
+   ],
+   [
+    1.0,
+    1.0,
+    1.0
+   ]
+  ]
+ },
+ "Solution for the investor card": "1. Water heating",
+ "Use optimised design in costs and scorecard": true,
+ "Spare heat the tank can absorb (kWh)": 2.0,
+ "Max battery charge power (kW)": 5.0,
+ "Essential load during a power cut (kW)": 2.0
 }
