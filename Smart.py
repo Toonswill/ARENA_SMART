@@ -129,6 +129,8 @@ if "segment" not in st.session_state:
 SEGMENT = st.session_state.segment
 st.sidebar.button("← Home", on_click=go_home)
 PORTAL = st.sidebar.radio("Portal", ["Engineer", "Investor", "Contracts"], key="portal")
+import guide
+guide.render(SEGMENT, PORTAL)
 if PORTAL == "Contracts":
     import contracts
     contracts.render(SEGMENT)
@@ -418,6 +420,48 @@ with investor:
     capex = CAPEX_RATE * (PV_KWP if BASIS == "Per kWp installed" else pv_year)
     revenue = unit_solar.sum() * SOLAR_PRICE * year   # only solar actually used
     opex = float(opex_items["KES per year"].sum())
+
+    # --- Optional Tier 2 and 3 income: uses only PV the water heaters leave over ---
+    st.subheader("Other loads on spare solar (one block)")
+    t1, t2 = st.columns(2)
+    use_t2 = keep.w(t1.checkbox, "Include Tier 2: pumps", value=False)
+    use_t3 = keep.w(t2.checkbox, "Include Tier 3: laundry, EV and others", value=False)
+    DISC_23 = keep.w(st.number_input, "Discount on grid price for Tier 2 and 3 (%)",
+                     0.0, 100.0, 30.0, 1.0)
+    PRICE_23 = GRID_PRICE * (1 - DISC_23 / 100)
+    spare = np.maximum(0, P_pv - total)              # kWh in each hour
+    tier_kwh = {"Tier 2": 0.0, "Tier 3": 0.0}
+    for on, tier, col, label, kw0, hrs0, capex0, opex0 in (
+            (use_t2, "Tier 2", t1, "Pump", 2.2, 4.0, 40000, 3000),
+            (use_t3, "Tier 3", t2, "Other load", 3.7, 3.0, 150000, 10000)):
+        if not on:
+            continue
+        kw = keep.w(col.number_input, f"{label} power (kW)", 0.0, 200.0, kw0, 0.1)
+        hrs = keep.w(col.number_input, f"{label} running hours a day", 0.0, 24.0, hrs0, 0.5)
+        add_capex = keep.w(col.number_input, f"{tier} extra CAPEX (KES)",
+                           0, 100_000_000, capex0, 5000)
+        add_opex = keep.w(col.number_input, f"{tier} extra OPEX a year (KES)",
+                          0, 10_000_000, opex0, 500)
+        take = np.minimum(spare, kw)
+        if take.sum() > kw * hrs > -1:               # no more than the load needs
+            take = take * (kw * hrs / take.sum())
+        spare = spare - take
+        tier_kwh[tier] = take.sum()
+        capex += add_capex
+        opex += add_opex
+    heater_revenue = revenue
+    tier_revenue = {k: v * PRICE_23 * year for k, v in tier_kwh.items()}
+    revenue += sum(tier_revenue.values())
+    extra_sold = sum(tier_kwh.values()) * year
+    st.dataframe(pd.DataFrame({
+        "Income stream": ["Water heaters", "Tier 2: pumps", "Tier 3: other loads"],
+        "Solar kWh a day": [round(unit_solar.sum(), 1), round(tier_kwh["Tier 2"], 1),
+                            round(tier_kwh["Tier 3"], 1)],
+        "Discount (%)": [DISCOUNT, DISC_23, DISC_23],
+        "Revenue a year (KES)": [round(heater_revenue), round(tier_revenue["Tier 2"]),
+                                 round(tier_revenue["Tier 3"])]}), hide_index=True)
+    st.caption(f"Spare solar still unused: {spare.sum():.1f} kWh a day.")
+
     if WC_BASIS == "Months of OPEX":
         working_capital = opex * WC_VALUE / 12
     elif WC_BASIS == "% of CAPEX":
@@ -457,7 +501,7 @@ with investor:
                "Excludes loan interest, panel ageing and price changes.")
 
     # --- Investor scorecard ---
-    sold = unit_solar.sum() * year                    # solar kWh sold per year
+    sold = unit_solar.sum() * year + extra_sold                    # solar kWh sold per year
     payback = f"{invested / p1_cash:.1f} years" if p1_cash > 0 else "Not reached"
     roi = f"{100 * p1_net / invested:.1f}%" if invested else "n/a"
     floor = f"KES {(p1_opex + depreciation) / sold:.2f}" if sold else "n/a"
@@ -492,6 +536,8 @@ with investor:
         + row("Customer offer", [
             tile("Solar cost to user", f"KES {SOLAR_PRICE:.2f}/kWh"),
             tile("Discount on grid", f"{DISCOUNT:.0f}%", f"grid KES {GRID_PRICE:.2f}/kWh"),
+            *([tile("Pumps and other loads", f"{DISC_23:.0f}% off",
+                    f"KES {PRICE_23:.2f}/kWh")] if use_t2 or use_t3 else []),
             tile("Average cost to user", blended, "solar and grid combined, per kWh"),
             tile("Break-even solar price", floor, "covers OPEX and depreciation")])
         + '<div style="font-size:11px;opacity:.75;margin-top:16px">'
@@ -604,7 +650,9 @@ with investor:
             tile("Break-even", even, "cumulative cash turns positive")])
         + row("Customer offer", [
             tile("Solar cost to user", f"KES {SOLAR_PRICE:.2f}/kWh"),
-            tile("Discount on grid", f"{DISCOUNT:.0f}%")])
+            tile("Discount on grid", f"{DISCOUNT:.0f}%"),
+            *([tile("Pumps and other loads", f"{DISC_23:.0f}% off")]
+              if use_t2 or use_t3 else [])])
         + '<div style="font-size:11px;opacity:.75;margin-top:16px">Model estimate. Scales a '
         f'{N}-flat block linearly from one day of forecast. Excludes financing costs, '
         'panel ageing, price changes and site differences.</div></div>')
@@ -620,10 +668,6 @@ with investor:
 
 with engineer:
     flat = int(keep.w(st.number_input, "Show flat", 1, N, 1))
-    st.subheader(f"Flat {flat}: tank temperature (°C)")
-    st.line_chart(pd.DataFrame({"Temperature": temps[flat - 1]}, index=index))
-    st.subheader(f"Flat {flat}: heater load (kWh per hour)")
-    st.bar_chart(pd.DataFrame({"Load": load[flat - 1]}, index=index))
 
 
     # --- Heat loss and tank temperature: mixed vs stratified ---
@@ -779,18 +823,7 @@ with engineer:
     sun = alt.Chart(pd.DataFrame({"Hour": mins, "kW": pv5})).mark_line(
         color="black").encode(x="Hour:Q", y="kW:Q")
     st.altair_chart(stack + sun)
-    st.subheader("Overhead tank level (%)")
-    st.line_chart(pd.DataFrame({"Level": full["level"]}, index=time))
-    st.subheader("Water heater temperatures (°C)")
-    st.line_chart(pd.DataFrame({"Average": full["t_mean"],
-                                "Coldest": full["t_min"]}, index=time))
 
-    st.header("Rollout charts")
-    yr = pd.Index(years, name="Year")
-    st.subheader("Flats in operation")
-    st.bar_chart(pd.DataFrame({"Flats": units_on}, index=yr))
-    st.subheader("Cumulative investor cash flow (KES million)")
-    st.line_chart(pd.DataFrame({"Cumulative cash": cum / 1e6}, index=yr))
 
 
 with investor:

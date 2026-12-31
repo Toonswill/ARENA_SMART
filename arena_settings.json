@@ -92,9 +92,9 @@
     1.0
    ],
    [
-    null,
-    null,
-    null,
+    "Office Admin ",
+    1.0,
+    10000.0,
     null
    ],
    [
@@ -119,11 +119,7 @@
   ],
   "index": [
    0,
-   1,
-   2,
-   3,
-   4,
-   5
+   3
   ],
   "data": [
    [
@@ -132,29 +128,9 @@
     1.5
    ],
    [
-    7,
-    8,
-    2.5
-   ],
-   [
-    8,
-    9,
-    1.0
-   ],
-   [
     18,
     19,
     1.0
-   ],
-   [
-    19,
-    20,
-    2.0
-   ],
-   [
-    20,
-    21,
-    1.5
    ]
   ]
  },
@@ -218,13 +194,13 @@
   "Heat loss, stratified (W)"
  ],
  "Breaker safety limit (kW)": 30.0,
- "Heater element per flat (kW)": 1.5,
+ "Heater element per flat (kW)": 2.0,
  "Anti-legionella cycle today (60 \u00b0C)": false,
- "Pump power (kW)": 2.2,
+ "Pump power (kW)": 5.0,
  "Pump flow (m\u00b3/h)": 8.0,
  "Overhead tank (m\u00b3)": 20.0,
- "Estate water use (m\u00b3/day)": 10.0,
- "Add passing clouds": false,
+ "Estate water use (m\u00b3/day)": 13.0,
+ "Add passing clouds": true,
  "tier3": {
   "columns": [
    "name",
@@ -234,9 +210,17 @@
    "kWh"
   ],
   "index": [
-   0
+   0,
+   1
   ],
   "data": [
+   [
+    "Washing machines",
+    2.0,
+    45,
+    15,
+    6.0
+   ],
    [
     "Washing machines",
     2.0,
@@ -623,5 +607,8 @@
  "Use optimised design in costs and scorecard": true,
  "Spare heat the tank can absorb (kWh)": 2.0,
  "Max battery charge power (kW)": 5.0,
- "Essential load during a power cut (kW)": 2.0
+ "Essential load during a power cut (kW)": 2.0,
+ "Include Tier 2: pumps": false,
+ "Include Tier 3: laundry, EV and others": false,
+ "Discount on grid price for Tier 2 and 3 (%)": 30.0
 }
