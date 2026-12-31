@@ -105,9 +105,9 @@ if "segment" not in st.session_state:
 .stButton button:hover {background:#f5b700; border-color:#f5b700; color:#10231c}
 </style>
 <div class="hero">
-<div class="top">☀ AFRICA RENEWABLES ADVANCEMENT</div>
+<div class="top">☀ AFRICA RENEWABLES INVESTMENT</div>
 <div class="name">Welcome to ARENA<br>Techno-Economic Simulator</div>
-<div class="sub">Size the solar. Test the numbers. See the returns. Make the Decision</div>
+<div class="sub">Size the solar. Test the numbers. See the returns.</div>
 </div>
 """, unsafe_allow_html=True)
     st.subheader("Choose what you would like to see")
@@ -118,7 +118,7 @@ if "segment" not in st.session_state:
         with column.container(border=True):
             st.header(("🏢 " if "apartments" in segment else "🏡 ") + segment)
             st.write(about)
-            for portal in ["Engineer", "Investor"]:
+            for portal in ["Engineer", "Investor", "Contracts"]:
                 st.button(f"{portal} portal", key=f"{segment}_{portal}",
                           on_click=open_portal, args=(segment, portal),
                           use_container_width=True)
@@ -126,7 +126,11 @@ if "segment" not in st.session_state:
 
 SEGMENT = st.session_state.segment
 st.sidebar.button("← Home", on_click=go_home)
-PORTAL = st.sidebar.radio("Portal", ["Engineer", "Investor"], key="portal")
+PORTAL = st.sidebar.radio("Portal", ["Engineer", "Investor", "Contracts"], key="portal")
+if PORTAL == "Contracts":
+    import contracts
+    contracts.render(SEGMENT)
+    st.stop()
 # Both portals are calculated; the one not chosen is hidden, so inputs are kept
 hidden = "investor" if PORTAL == "Engineer" else "engineer"
 st.markdown(f"<style>.st-key-{hidden}_box {{display:none}}</style>",
