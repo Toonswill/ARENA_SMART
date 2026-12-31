@@ -83,6 +83,8 @@ def get_forecast(lat, lon, tilt, azimuth):
 # --- Landing page ---
 st.set_page_config(page_title="ARENA", layout="wide")
 keep.begin()
+import contracts
+contracts.access_gate()
 
 def open_portal(segment, portal):
     st.session_state.segment = segment

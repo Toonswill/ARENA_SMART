@@ -4,9 +4,12 @@ import io
 import json
 import re
 import zipfile
+import hmac
 from pathlib import Path
 
+import mammoth
 import pandas as pd
+import pypdfium2 as pdfium
 import streamlit as st
 
 ROOT = Path(__file__).with_name("arena_templates")
@@ -36,6 +39,89 @@ def safe(text):
 def versions(segment, title):
     """Oldest first: files are named v001_..., v002_..."""
     return sorted((ROOT / segment / safe(title)).glob("v*"))
+
+
+ACCESS = Path(__file__).with_name("arena_access.json")
+
+
+def show(path):
+    """Display a template on the page."""
+    with st.container(height=700, border=True):
+        if path.suffix.lower() == ".pdf":
+            pdf = pdfium.PdfDocument(path.read_bytes())
+            for i in range(len(pdf)):
+                st.image(pdf[i].render(scale=1.6).to_pil(), caption=f"Page {i + 1}")
+            pdf.close()
+        else:
+            with path.open("rb") as f:
+                st.html(mammoth.convert_to_html(f).value)
+
+
+def same(a, b):
+    return hmac.compare_digest(str(a).encode(), str(b).encode())
+
+
+def access_gate():
+    """Review links see templates only; everyone else needs the owner password."""
+    access = json.loads(ACCESS.read_text(encoding="utf-8")) if ACCESS.exists() else {}
+    password = access.get("owner_password", "")
+    given = st.query_params.get("review")
+    if given is not None:
+        code = access.get("review_code", "")
+        if password and code and same(given, code):
+            review_page()
+        else:
+            st.error("This review link is not valid.")
+        st.stop()
+    if password and not st.session_state.get("owner"):
+        typed = st.text_input("Password", type="password")
+        if typed and same(typed, password):
+            st.session_state.owner = True
+            st.rerun()
+        if typed:
+            st.error("Wrong password.")
+        st.stop()
+
+
+def review_page():
+    st.title("ARENA contract review")
+    st.caption("Master templates, not signed contracts.")
+    segment = st.selectbox("Customer type", list(TEMPLATES))
+    ready = [t for t in TEMPLATES[segment] if versions(segment, t)]
+    if not ready:
+        st.info("No templates have been uploaded here yet.")
+        return
+    title = st.selectbox("Template", ready)
+    path = versions(segment, title)[-1]
+    number = len(versions(segment, title))
+    st.write(f"Version {number}")
+    show(path)
+
+    with st.form(f"review_{segment}_{title}", clear_on_submit=True):
+        name = st.text_input("Your name")
+        comment = st.text_area("Comment or requested change (quote the clause number)")
+        if st.form_submit_button("Send comment"):
+            if not (name.strip() and comment.strip()):
+                st.error("Enter your name and a comment.")
+            else:
+                log = json.loads(LOG.read_text(encoding="utf-8")) if LOG.exists() else {}
+                item = log.setdefault(segment, {}).setdefault(
+                    title, {"status": "Draft", "comments": []})
+                item["comments"].append({
+                    "Date": dt.date.today().isoformat(), "By": name.strip()[:60],
+                    "Version": number, "Comment": comment.strip()[:4000],
+                    "shared": True})
+                LOG.write_text(json.dumps(log, indent=1), encoding="utf-8")
+                st.success("Comment sent.")
+
+    # Reviewers see review comments only, never the owner's internal notes
+    log = json.loads(LOG.read_text(encoding="utf-8")) if LOG.exists() else {}
+    shared = [{k: v for k, v in c.items() if k != "shared"}
+              for c in log.get(segment, {}).get(title, {}).get("comments", [])
+              if c.get("shared")]
+    if shared:
+        st.subheader("Review comments")
+        st.dataframe(pd.DataFrame(shared), hide_index=True)
 
 
 def render(segment):
@@ -103,6 +189,10 @@ def render(segment):
             st.session_state.saved = True
             st.rerun()
 
+    files = versions(segment, title)
+    if files:
+        shown = st.selectbox("Read version", files[::-1], format_func=lambda p: p.name)
+        show(shown)
     for path in reversed(versions(segment, title)):
         st.download_button(f"Download {path.name}", path.read_bytes(), path.name,
                            key=str(path))
