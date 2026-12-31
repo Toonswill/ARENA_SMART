@@ -1,0 +1,31 @@
+{
+ "Gated estates": {
+  "Lease-to-Own Agreement (or Residential ESA)": {
+   "status": "Ready for review",
+   "comments": [
+    {
+     "Date": "2026-12-31",
+     "By": "Wilson N",
+     "Version": 1,
+     "Comment": "First draft for the master lease to own agreement ready for review"
+    }
+   ]
+  },
+  "HOA Architectural Approval (NOC)": {
+   "status": "Draft",
+   "comments": []
+  },
+  "Landlord Consent Form": {
+   "status": "Draft",
+   "comments": []
+  },
+  "EPC, Installation and Warranty Agreement": {
+   "status": "Draft",
+   "comments": []
+  },
+  "App Onboarding Terms": {
+   "status": "Draft",
+   "comments": []
+  }
+ }
+}
